@@ -159,18 +159,62 @@ static LRESULT CALLBACK ClientWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 }
 #endif
 
+#ifdef _WIN32
+static void renderSoftwareGdi(HDC hdc, const uint8_t* rgb24, uint16_t width, uint16_t height,
+                              int viewW, int viewH, std::vector<uint8_t>& bgrScratch) {
+    // Clear to black for letterbox/pillarbox bars
+    RECT fullRect{0, 0, viewW, viewH};
+    HBRUSH blackBrush = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    FillRect(hdc, &fullRect, blackBrush);
+    if (!rgb24 || width == 0 || height == 0 || viewW <= 0 || viewH <= 0) return;
+
+    float videoAspect = static_cast<float>(width) / static_cast<float>(height);
+    float viewAspect = static_cast<float>(viewW) / static_cast<float>(viewH);
+    int dstX = 0, dstY = 0, dstW = viewW, dstH = viewH;
+    if (viewAspect > videoAspect) {
+        dstW = static_cast<int>(viewH * videoAspect);
+        dstX = (viewW - dstW) / 2;
+    } else if (viewAspect < videoAspect) {
+        dstH = static_cast<int>(viewW / videoAspect);
+        dstY = (viewH - dstH) / 2;
+    }
+
+    size_t pxCount = static_cast<size_t>(width) * height;
+    bgrScratch.resize(pxCount * 3);
+    for (size_t i = 0; i < pxCount; ++i) {
+        bgrScratch[i * 3]     = rgb24[i * 3 + 2];
+        bgrScratch[i * 3 + 1] = rgb24[i * 3 + 1];
+        bgrScratch[i * 3 + 2] = rgb24[i * 3];
+    }
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -static_cast<LONG>(height);
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 24;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    SetStretchBltMode(hdc, COLORONCOLOR);
+    StretchDIBits(hdc, dstX, dstY, dstW, dstH, 0, 0, width, height,
+                  bgrScratch.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+}
+#endif
+
 static void printUsage() {
-    std::cout << "CoNetbook Client (v1.0 — OpenGL 1.4 / Windows 7 x86 target)\n"
+    std::cout << "CoNetbook Client (v1.0 — OpenGL 1.4 / Software GDI / Windows 7 x86 target)\n"
               << "Usage: CoNetbookClient [options]\n"
-              << "  --host <ip>       Host IP address (default 127.0.0.1)\n"
-              << "  --port <num>      Host UDP port (default 47800)\n"
-              << "  --pin <str>       Pairing PIN (default 123456)\n"
-              << "  --no-overlay      Hide performance overlay\n"
-              << "  --max-frames <n>  Exit after receiving N frames (0=unlimited)\n";
+              << "  --host <ip>          Host IP address (default 127.0.0.1)\n"
+              << "  --port <num>         Host UDP port (default 47800)\n"
+              << "  --pin <str>          Pairing PIN (default 123456)\n"
+              << "  --renderer <mode>    opengl (default) or gdi (software fallback)\n"
+              << "  --no-overlay         Hide performance overlay\n"
+              << "  --max-frames <n>     Exit after receiving N frames (0=unlimited)\n";
 }
 
 int main(int argc, char** argv) {
     std::string hostIp = "127.0.0.1";
+    std::string rendererMode = "opengl";
     StreamConfig cfg;
     uint32_t maxFrames = 0;
 
@@ -180,9 +224,11 @@ int main(int argc, char** argv) {
         else if (arg == "--host" && i + 1 < argc) hostIp = argv[++i];
         else if (arg == "--port" && i + 1 < argc) cfg.port = static_cast<uint16_t>(std::atoi(argv[++i]));
         else if (arg == "--pin" && i + 1 < argc) { std::strncpy(cfg.pairingPin, argv[++i], 15); cfg.pairingPin[15] = '\0'; }
+        else if (arg == "--renderer" && i + 1 < argc) rendererMode = argv[++i];
         else if (arg == "--no-overlay") cfg.showOverlay = false;
         else if (arg == "--max-frames" && i + 1 < argc) maxFrames = static_cast<uint32_t>(std::atoi(argv[++i]));
     }
+    const bool useGdi = (rendererMode == "gdi" || rendererMode == "software");
 
 #ifdef _WIN32
     timeBeginPeriod(1);
@@ -211,29 +257,38 @@ int main(int argc, char** argv) {
     RegisterClassA(&wc);
 
     HWND hwnd = CreateWindowA(
-        "CoNetbookClientWnd", "CoNetbook Client (OpenGL 1.4)",
+        "CoNetbookClientWnd",
+        useGdi ? "CoNetbook Client (Software GDI)" : "CoNetbook Client (OpenGL 1.4)",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, cfg.width, cfg.height,
         nullptr, nullptr, wc.hInstance, nullptr);
 
     HDC hdc = GetDC(hwnd);
-    PIXELFORMATDESCRIPTOR pfd{};
-    pfd.nSize = sizeof(pfd);
-    pfd.nVersion = 1;
-    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
-    pfd.iPixelType = PFD_TYPE_RGBA;
-    pfd.cColorBits = 24;
-    int pf = ChoosePixelFormat(hdc, &pfd);
-    SetPixelFormat(hdc, pf, &pfd);
-    HGLRC hglrc = wglCreateContext(hdc);
-    wglMakeCurrent(hdc, hglrc);
+    HGLRC hglrc = nullptr;
+    if (!useGdi) {
+        PIXELFORMATDESCRIPTOR pfd{};
+        pfd.nSize = sizeof(pfd);
+        pfd.nVersion = 1;
+        pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+        pfd.iPixelType = PFD_TYPE_RGBA;
+        pfd.cColorBits = 24;
+        int pf = ChoosePixelFormat(hdc, &pfd);
+        SetPixelFormat(hdc, pf, &pfd);
+        hglrc = wglCreateContext(hdc);
+        wglMakeCurrent(hdc, hglrc);
+    }
+    std::vector<uint8_t> bgrScratch;
 #endif
 
     graphics::Gl14Renderer renderer;
-    renderer.init(cfg.width, cfg.height);
-    std::cout << "[Client] OpenGL Renderer: " << renderer.capabilities().renderer
-              << " | Version: " << renderer.capabilities().version
-              << " | POT Tex: " << renderer.textureWidth() << "x" << renderer.textureHeight() << "\n";
+    if (!useGdi) {
+        renderer.init(cfg.width, cfg.height);
+        std::cout << "[Client] OpenGL Renderer: " << renderer.capabilities().renderer
+                  << " | Version: " << renderer.capabilities().version
+                  << " | POT Tex: " << renderer.textureWidth() << "x" << renderer.textureHeight() << "\n";
+    } else {
+        std::cout << "[Client] Renderer: Software GDI (StretchDIBits)\n";
+    }
 
     audio::AudioOutput audioOut;
     audioOut.open(cfg.audioSampleRate, cfg.audioChannels);
@@ -373,9 +428,14 @@ int main(int argc, char** argv) {
 
         if (gotNewFrame) {
 #ifdef _WIN32
-            renderer.renderFrame(rgbFrame.data(), cfg.width, cfg.height,
-                                 winState.width, winState.height, stats, cfg.showOverlay);
-            SwapBuffers(hdc);
+            if (useGdi) {
+                renderSoftwareGdi(hdc, rgbFrame.data(), cfg.width, cfg.height,
+                                  winState.width, winState.height, bgrScratch);
+            } else {
+                renderer.renderFrame(rgbFrame.data(), cfg.width, cfg.height,
+                                     winState.width, winState.height, stats, cfg.showOverlay);
+                SwapBuffers(hdc);
+            }
 #else
             renderer.renderFrame(rgbFrame.data(), cfg.width, cfg.height, cfg.width, cfg.height, stats, cfg.showOverlay);
 #endif
@@ -411,8 +471,10 @@ int main(int argc, char** argv) {
         UnhookWindowsHookEx(winState.kbHook);
         winState.kbHook = nullptr;
     }
-    wglMakeCurrent(nullptr, nullptr);
-    wglDeleteContext(hglrc);
+    if (hglrc) {
+        wglMakeCurrent(nullptr, nullptr);
+        wglDeleteContext(hglrc);
+    }
     ReleaseDC(hwnd, hdc);
     DestroyWindow(hwnd);
     timeEndPeriod(1);
