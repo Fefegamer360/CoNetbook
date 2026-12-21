@@ -1,0 +1,368 @@
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "../audio/AudioOutput.h"
+#include "../codecs/AudioCodec.h"
+#include "../codecs/VideoCodec.h"
+#include "../graphics/Gl14Renderer.h"
+#include "../input/InputTracker.h"
+#include "../networking/PacketReassembler.h"
+#include "../networking/UdpSocket.h"
+#include "../protocol/Protocol.h"
+#include "../shared/Timing.h"
+
+#ifdef _WIN32
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #include <windows.h>
+  #include <mmsystem.h>
+#endif
+
+using namespace conetbook;
+
+#ifdef _WIN32
+struct ClientWindowState {
+    bool running = true;
+    int width = 1024;
+    int height = 600;
+    net::UdpSocket* sock = nullptr;
+    net::Endpoint hostEp;
+    input::InputStateTracker* tracker = nullptr;
+    uint32_t* seq = nullptr;
+};
+
+static ClientWindowState* g_winState = nullptr;
+
+static void sendInputEvent(const protocol::InputEventPayload& ev) {
+    if (!g_winState || !g_winState->sock || !g_winState->hostEp.valid) return;
+    std::vector<uint8_t> pkt;
+    protocol::encodePacket(pkt, protocol::PKT_INPUT_EVENT, (*g_winState->seq)++,
+                           static_cast<uint32_t>(nowMs()), protocol::FLAG_NONE, &ev, sizeof(ev));
+    g_winState->sock->sendTo(pkt.data(), pkt.size(), g_winState->hostEp);
+}
+
+static LRESULT CALLBACK ClientWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_CLOSE:
+        case WM_DESTROY:
+            if (g_winState) g_winState->running = false;
+            PostQuitMessage(0);
+            return 0;
+        case WM_SIZE:
+            if (g_winState) {
+                g_winState->width = LOWORD(lParam);
+                g_winState->height = HIWORD(lParam);
+            }
+            return 0;
+        case WM_KEYDOWN: {
+            protocol::InputEventPayload ev{};
+            ev.eventType = protocol::INPUT_KEY_DOWN;
+            ev.keyCode = static_cast<uint32_t>(wParam);
+            if (g_winState && g_winState->tracker) g_winState->tracker->onKeyDown(ev.keyCode);
+            sendInputEvent(ev);
+            return 0;
+        }
+        case WM_KEYUP: {
+            protocol::InputEventPayload ev{};
+            ev.eventType = protocol::INPUT_KEY_UP;
+            ev.keyCode = static_cast<uint32_t>(wParam);
+            if (g_winState && g_winState->tracker) g_winState->tracker->onKeyUp(ev.keyCode);
+            sendInputEvent(ev);
+            return 0;
+        }
+        case WM_KILLFOCUS: {
+            if (g_winState && g_winState->tracker) {
+                auto rels = g_winState->tracker->releaseAll();
+                for (const auto& r : rels) sendInputEvent(r);
+            }
+            return 0;
+        }
+        case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: {
+            protocol::InputEventPayload ev{};
+            ev.eventType = protocol::INPUT_MOUSE_DOWN;
+            ev.button = (msg == WM_RBUTTONDOWN) ? 2 : (msg == WM_MBUTTONDOWN ? 3 : 1);
+            if (g_winState && g_winState->tracker) g_winState->tracker->onMouseDown(ev.button);
+            sendInputEvent(ev);
+            return 0;
+        }
+        case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: {
+            protocol::InputEventPayload ev{};
+            ev.eventType = protocol::INPUT_MOUSE_UP;
+            ev.button = (msg == WM_RBUTTONUP) ? 2 : (msg == WM_MBUTTONUP ? 3 : 1);
+            if (g_winState && g_winState->tracker) g_winState->tracker->onMouseUp(ev.button);
+            sendInputEvent(ev);
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            protocol::InputEventPayload ev{};
+            ev.eventType = protocol::INPUT_MOUSE_WHEEL;
+            ev.wheelDelta = GET_WHEEL_DELTA_WPARAM(wParam);
+            sendInputEvent(ev);
+            return 0;
+        }
+        default:
+            return DefWindowProc(hwnd, msg, wParam, lParam);
+    }
+}
+#endif
+
+static void printUsage() {
+    std::cout << "CoNetbook Client (v1.0 — OpenGL 1.4 / Windows 7 x86 target)\n"
+              << "Usage: CoNetbookClient [options]\n"
+              << "  --host <ip>       Host IP address (default 127.0.0.1)\n"
+              << "  --port <num>      Host UDP port (default 47800)\n"
+              << "  --pin <str>       Pairing PIN (default 123456)\n"
+              << "  --no-overlay      Hide performance overlay\n"
+              << "  --max-frames <n>  Exit after receiving N frames (0=unlimited)\n";
+}
+
+int main(int argc, char** argv) {
+    std::string hostIp = "127.0.0.1";
+    StreamConfig cfg;
+    uint32_t maxFrames = 0;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--help" || arg == "-h") { printUsage(); return 0; }
+        else if (arg == "--host" && i + 1 < argc) hostIp = argv[++i];
+        else if (arg == "--port" && i + 1 < argc) cfg.port = static_cast<uint16_t>(std::atoi(argv[++i]));
+        else if (arg == "--pin" && i + 1 < argc) { std::strncpy(cfg.pairingPin, argv[++i], 15); cfg.pairingPin[15] = '\0'; }
+        else if (arg == "--no-overlay") cfg.showOverlay = false;
+        else if (arg == "--max-frames" && i + 1 < argc) maxFrames = static_cast<uint32_t>(std::atoi(argv[++i]));
+    }
+
+#ifdef _WIN32
+    timeBeginPeriod(1);
+#endif
+    net::UdpSocket::initNetwork();
+    net::UdpSocket sock;
+    if (!sock.open(0, "0.0.0.0")) {
+        std::cerr << "[Client] Failed to open UDP socket\n";
+        net::UdpSocket::shutdownNetwork();
+        return 1;
+    }
+
+    net::Endpoint hostEp = net::UdpSocket::makeEndpoint(hostIp, cfg.port);
+    if (!hostEp.valid) {
+        std::cerr << "[Client] Invalid host IP: " << hostIp << "\n";
+        net::UdpSocket::shutdownNetwork();
+        return 1;
+    }
+
+#ifdef _WIN32
+    WNDCLASSA wc{};
+    wc.lpfnWndProc = ClientWndProc;
+    wc.hInstance = GetModuleHandle(nullptr);
+    wc.lpszClassName = "CoNetbookClientWnd";
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    RegisterClassA(&wc);
+
+    HWND hwnd = CreateWindowA(
+        "CoNetbookClientWnd", "CoNetbook Client (OpenGL 1.4)",
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        CW_USEDEFAULT, CW_USEDEFAULT, cfg.width, cfg.height,
+        nullptr, nullptr, wc.hInstance, nullptr);
+
+    HDC hdc = GetDC(hwnd);
+    PIXELFORMATDESCRIPTOR pfd{};
+    pfd.nSize = sizeof(pfd);
+    pfd.nVersion = 1;
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    pfd.iPixelType = PFD_TYPE_RGBA;
+    pfd.cColorBits = 24;
+    int pf = ChoosePixelFormat(hdc, &pfd);
+    SetPixelFormat(hdc, pf, &pfd);
+    HGLRC hglrc = wglCreateContext(hdc);
+    wglMakeCurrent(hdc, hglrc);
+#endif
+
+    graphics::Gl14Renderer renderer;
+    renderer.init(cfg.width, cfg.height);
+    std::cout << "[Client] OpenGL Renderer: " << renderer.capabilities().renderer
+              << " | Version: " << renderer.capabilities().version
+              << " | POT Tex: " << renderer.textureWidth() << "x" << renderer.textureHeight() << "\n";
+
+    audio::AudioOutput audioOut;
+    audioOut.open(cfg.audioSampleRate, cfg.audioChannels);
+
+    net::VideoFrameReassembler reassembler;
+    std::unique_ptr<codecs::IVideoDecoder> decoder;
+    input::InputStateTracker tracker;
+    uint32_t seq = 1;
+
+#ifdef _WIN32
+    ClientWindowState winState;
+    winState.width = cfg.width;
+    winState.height = cfg.height;
+    winState.sock = &sock;
+    winState.hostEp = hostEp;
+    winState.tracker = &tracker;
+    winState.seq = &seq;
+    g_winState = &winState;
+#endif
+
+    std::vector<uint8_t> pktBuf;
+    std::vector<uint8_t> recvBuf(2048);
+    std::vector<uint8_t> rgbFrame;
+    std::vector<int16_t> pcmBuf;
+
+    // 1. Send PAIR_REQUEST
+    protocol::PairRequestPayload pairReq{};
+    std::strncpy(pairReq.pin, cfg.pairingPin, sizeof(pairReq.pin) - 1);
+    std::strncpy(pairReq.clientName, "Exomate-X355", sizeof(pairReq.clientName) - 1);
+    protocol::encodePacket(pktBuf, protocol::PKT_PAIR_REQUEST, seq++, static_cast<uint32_t>(nowMs()),
+                           protocol::FLAG_RELIABLE, &pairReq, sizeof(pairReq));
+    sock.sendTo(pktBuf.data(), pktBuf.size(), hostEp);
+    std::cout << "[Client] Connecting to " << hostEp.toString() << "...\n";
+
+    bool paired = false;
+    bool streaming = false;
+    uint32_t sessionToken = 0;
+    PerformanceStats stats;
+    uint64_t lastPingMs = 0;
+    uint64_t lastStatMs = nowMs();
+    uint64_t startMs = nowMs();
+    uint32_t fpsFrames = 0;
+
+    bool running = true;
+    while (running) {
+#ifdef _WIN32
+        MSG msg;
+        while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
+        running = winState.running;
+#endif
+
+        uint64_t now = nowMs();
+        if (streaming && (now - lastPingMs) >= 500) {
+            lastPingMs = now;
+            protocol::encodePacket(pktBuf, protocol::PKT_PING, seq++, static_cast<uint32_t>(now),
+                                   protocol::FLAG_NONE, nullptr, 0);
+            sock.sendTo(pktBuf.data(), pktBuf.size(), hostEp);
+        }
+
+        // Poll UDP
+        bool gotNewFrame = false;
+        while (true) {
+            net::Endpoint src;
+            int n = sock.recvFrom(recvBuf.data(), recvBuf.size(), src);
+            if (n <= 0) break;
+            stats.bytesReceived += static_cast<uint64_t>(n);
+            stats.packetsReceived++;
+
+            protocol::PacketHeader hdr;
+            const uint8_t* payload = nullptr;
+            if (!protocol::decodeHeader(recvBuf.data(), static_cast<size_t>(n), hdr, payload)) continue;
+
+            if (hdr.type == protocol::PKT_PAIR_RESPONSE && hdr.payloadSize == sizeof(protocol::PairResponsePayload)) {
+                protocol::PairResponsePayload resp{};
+                std::memcpy(&resp, payload, sizeof(resp));
+                if (resp.accepted) {
+                    paired = true;
+                    sessionToken = resp.sessionToken;
+                    protocol::HelloPayload hello{};
+                    hello.sessionToken = sessionToken;
+                    hello.width = cfg.width;
+                    hello.height = cfg.height;
+                    hello.targetFps = cfg.targetFps;
+                    hello.videoCodec = cfg.videoCodec;
+                    hello.audioCodec = cfg.audioCodec;
+                    hello.audioChannels = cfg.audioChannels;
+                    hello.audioSampleRate = cfg.audioSampleRate;
+                    hello.bitrateKbps = cfg.bitrateKbps;
+                    protocol::encodePacket(pktBuf, protocol::PKT_HELLO, seq++, static_cast<uint32_t>(nowMs()),
+                                           protocol::FLAG_RELIABLE, &hello, sizeof(hello));
+                    sock.sendTo(pktBuf.data(), pktBuf.size(), hostEp);
+                    std::cout << "[Client] Paired! Negotiating stream...\n";
+                } else {
+                    std::cerr << "[Client] Pairing rejected: " << resp.message << "\n";
+                    running = false;
+                }
+            } else if (hdr.type == protocol::PKT_HELLO_ACK && hdr.payloadSize == sizeof(protocol::HelloAckPayload)) {
+                protocol::HelloAckPayload ack{};
+                std::memcpy(&ack, payload, sizeof(ack));
+                if (ack.accepted) {
+                    streaming = true;
+                    decoder = codecs::createVideoDecoder(ack.videoCodec);
+                    std::cout << "[Client] Stream active: " << ack.width << "x" << ack.height
+                              << "@" << static_cast<int>(ack.targetFps) << "fps | codec=" << decoder->name() << "\n";
+                }
+            } else if (hdr.type == protocol::PKT_PONG) {
+                uint32_t rtt = static_cast<uint32_t>(nowMs()) - hdr.timestampMs;
+                stats.rttMs = static_cast<float>(rtt);
+            } else if (hdr.type == protocol::PKT_VIDEO_CHUNK && streaming && hdr.payloadSize >= sizeof(protocol::VideoChunkHeader)) {
+                protocol::VideoChunkHeader ch{};
+                std::memcpy(&ch, payload, sizeof(ch));
+                net::VideoFrameReassembler::CompletedFrame cf;
+                uint32_t dropped = 0;
+                if (reassembler.pushChunk(ch, payload + sizeof(ch), hdr.payloadSize - sizeof(ch), cf, dropped)) {
+                    uint64_t t0 = nowUs();
+                    if (decoder && decoder->decode(cf.data, cf.size, cf.isKeyframe, cf.width, cf.height, rgbFrame)) {
+                        stats.decodeTimeMs = static_cast<float>(nowUs() - t0) / 1000.0f;
+                        stats.framesReceived++;
+                        fpsFrames++;
+                        gotNewFrame = true;
+                    }
+                }
+                stats.framesDropped += dropped;
+            } else if (hdr.type == protocol::PKT_AUDIO_FRAME && streaming && hdr.payloadSize >= sizeof(protocol::AudioFrameHeader)) {
+                protocol::AudioFrameHeader ah{};
+                std::memcpy(&ah, payload, sizeof(ah));
+                size_t expected = static_cast<size_t>(ah.numSamples) * ah.channels;
+                codecs::decodeAudio(ah.codecId, payload + sizeof(ah), hdr.payloadSize - sizeof(ah), expected, pcmBuf);
+                audioOut.writeSamples(pcmBuf.data(), pcmBuf.size());
+            }
+        }
+
+        if (gotNewFrame) {
+#ifdef _WIN32
+            renderer.renderFrame(rgbFrame.data(), cfg.width, cfg.height,
+                                 winState.width, winState.height, stats, cfg.showOverlay);
+            SwapBuffers(hdc);
+#else
+            renderer.renderFrame(rgbFrame.data(), cfg.width, cfg.height, cfg.width, cfg.height, stats, cfg.showOverlay);
+#endif
+        } else {
+            sleepMs(1);
+        }
+
+        if (now - lastStatMs >= 1000) {
+            stats.fps = static_cast<float>(fpsFrames) * 1000.0f / static_cast<float>(now - lastStatMs);
+            fpsFrames = 0;
+            lastStatMs = now;
+        }
+
+        if (maxFrames > 0 && stats.framesReceived >= maxFrames) {
+            std::cout << "[Client] Received " << stats.framesReceived << " frames | avg decode="
+                      << stats.decodeTimeMs << "ms | RTT=" << stats.rttMs << "ms\n";
+            break;
+        }
+        if (!paired && (now - startMs) > 5000) {
+            std::cerr << "[Client] Connection timeout.\n";
+            break;
+        }
+    }
+
+    // Clean disconnect & release all keys
+    protocol::encodePacket(pktBuf, protocol::PKT_DISCONNECT, seq++, static_cast<uint32_t>(nowMs()),
+                           protocol::FLAG_NONE, nullptr, 0);
+    sock.sendTo(pktBuf.data(), pktBuf.size(), hostEp);
+    audioOut.close();
+    renderer.shutdown();
+#ifdef _WIN32
+    wglMakeCurrent(nullptr, nullptr);
+    wglDeleteContext(hglrc);
+    ReleaseDC(hwnd, hdc);
+    DestroyWindow(hwnd);
+    timeEndPeriod(1);
+#endif
+    net::UdpSocket::shutdownNetwork();
+    return 0;
+}
