@@ -30,6 +30,8 @@ struct ClientWindowState {
     bool running = true;
     int width = 1024;
     int height = 600;
+    HWND hwnd = nullptr;
+    HHOOK kbHook = nullptr;
     net::UdpSocket* sock = nullptr;
     net::Endpoint hostEp;
     input::InputStateTracker* tracker = nullptr;
@@ -44,6 +46,26 @@ static void sendInputEvent(const protocol::InputEventPayload& ev) {
     protocol::encodePacket(pkt, protocol::PKT_INPUT_EVENT, (*g_winState->seq)++,
                            static_cast<uint32_t>(nowMs()), protocol::FLAG_NONE, &ev, sizeof(ev));
     g_winState->sock->sendTo(pkt.data(), pkt.size(), g_winState->hostEp);
+}
+
+static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION && g_winState && g_winState->hwnd && GetForegroundWindow() == g_winState->hwnd) {
+        const KBDLLHOOKSTRUCT* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+        bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+        bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+        if (isDown || isUp) {
+            protocol::InputEventPayload ev{};
+            ev.eventType = isDown ? protocol::INPUT_KEY_DOWN : protocol::INPUT_KEY_UP;
+            ev.keyCode = static_cast<uint32_t>(kb->vkCode);
+            if (g_winState->tracker) {
+                if (isDown) g_winState->tracker->onKeyDown(ev.keyCode);
+                else g_winState->tracker->onKeyUp(ev.keyCode);
+            }
+            sendInputEvent(ev);
+            return 1; // Block local Windows 7 handling (captures Win key, Alt+Tab, etc.)
+        }
+    }
+    return CallNextHookEx(nullptr, nCode, wParam, lParam);
 }
 
 static LRESULT CALLBACK ClientWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -225,11 +247,13 @@ int main(int argc, char** argv) {
     ClientWindowState winState;
     winState.width = cfg.width;
     winState.height = cfg.height;
+    winState.hwnd = hwnd;
     winState.sock = &sock;
     winState.hostEp = hostEp;
     winState.tracker = &tracker;
     winState.seq = &seq;
     g_winState = &winState;
+    winState.kbHook = SetWindowsHookExA(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandle(nullptr), 0);
 #endif
 
     std::vector<uint8_t> pktBuf;
@@ -383,6 +407,10 @@ int main(int argc, char** argv) {
     audioOut.close();
     renderer.shutdown();
 #ifdef _WIN32
+    if (winState.kbHook) {
+        UnhookWindowsHookEx(winState.kbHook);
+        winState.kbHook = nullptr;
+    }
     wglMakeCurrent(nullptr, nullptr);
     wglDeleteContext(hglrc);
     ReleaseDC(hwnd, hdc);
