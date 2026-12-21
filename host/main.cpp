@@ -188,6 +188,9 @@ int main(int argc, char** argv) {
 
     const uint32_t expectedToken = protocol::computePinToken(cfg.pairingPin);
     auto encoder = codecs::createVideoEncoder(cfg.videoCodec);
+    if (auto* drle = dynamic_cast<codecs::DeltaRleEncoder*>(encoder.get())) {
+        drle->setTolerance(12);
+    }
     input::InputStateTracker inputTracker;
 
     net::Endpoint clientEp;

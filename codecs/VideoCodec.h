@@ -70,6 +70,9 @@ class DeltaRleEncoder final : public IVideoEncoder {
 public:
     uint8_t codecId() const override { return protocol::VCODEC_DELTA_RLE; }
     const char* name() const override { return "DeltaRLE"; }
+    void setTolerance(uint8_t tol) { tolerance_ = tol; }
+    uint8_t tolerance() const { return tolerance_; }
+
     void reset() override {
         prevFrame_.clear();
         hasPrev_ = false;
@@ -89,15 +92,24 @@ public:
             out.reserve(totalBytes / 2 + 64);
         }
 
+        const int tol = static_cast<int>(tolerance_);
+        auto closePixel = [tol](const uint8_t* a, size_t oa, const uint8_t* b, size_t ob) -> bool {
+            if (tol == 0) {
+                return a[oa] == b[ob] && a[oa + 1] == b[ob + 1] && a[oa + 2] == b[ob + 2];
+            }
+            int dr = static_cast<int>(a[oa]) - static_cast<int>(b[ob]);
+            int dg = static_cast<int>(a[oa + 1]) - static_cast<int>(b[ob + 1]);
+            int db = static_cast<int>(a[oa + 2]) - static_cast<int>(b[ob + 2]);
+            return (dr >= -tol && dr <= tol) && (dg >= -tol && dg <= tol) && (db >= -tol && db <= tol);
+        };
+
         size_t i = 0;
         while (i < numPixels) {
             if (useDelta) {
                 size_t skip = 0;
                 while (i + skip < numPixels && skip < 128) {
                     size_t off = (i + skip) * 3;
-                    if (rgb24[off] == prevFrame_[off] &&
-                        rgb24[off + 1] == prevFrame_[off + 1] &&
-                        rgb24[off + 2] == prevFrame_[off + 2]) {
+                    if (closePixel(rgb24, off, prevFrame_.data(), off)) {
                         skip++;
                     } else {
                         break;
@@ -110,15 +122,16 @@ public:
                 }
             }
 
-            // Encode run of identical pixels (max 128)
+            // Encode run of similar pixels (max 128)
             size_t off = i * 3;
             uint8_t r = rgb24[off];
             uint8_t g = rgb24[off + 1];
             uint8_t b = rgb24[off + 2];
+            uint8_t ref[3] = {r, g, b};
             size_t run = 1;
             while (i + run < numPixels && run < 128) {
                 size_t roff = (i + run) * 3;
-                if (rgb24[roff] == r && rgb24[roff + 1] == g && rgb24[roff + 2] == b) {
+                if (closePixel(rgb24, roff, ref, 0)) {
                     run++;
                 } else {
                     break;
@@ -144,6 +157,7 @@ private:
     bool hasPrev_ = false;
     uint16_t prevW_ = 0;
     uint16_t prevH_ = 0;
+    uint8_t tolerance_ = 0;
 };
 
 class DeltaRleDecoder final : public IVideoDecoder {
