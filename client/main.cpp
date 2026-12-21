@@ -98,6 +98,32 @@ static LRESULT CALLBACK ClientWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             sendInputEvent(ev);
             return 0;
         }
+        case WM_MOUSEMOVE: {
+            if (g_winState && g_winState->width > 0 && g_winState->height > 0) {
+                int mx = static_cast<int>(static_cast<short>(LOWORD(lParam)));
+                int my = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+                float videoAspect = 1024.0f / 600.0f;
+                float viewAspect = static_cast<float>(g_winState->width) / static_cast<float>(g_winState->height);
+                float x0 = 0.0f, y0 = 0.0f, vw = static_cast<float>(g_winState->width), vh = static_cast<float>(g_winState->height);
+                if (viewAspect > videoAspect) {
+                    vw = static_cast<float>(g_winState->height) * videoAspect;
+                    x0 = (static_cast<float>(g_winState->width) - vw) * 0.5f;
+                } else if (viewAspect < videoAspect) {
+                    vh = static_cast<float>(g_winState->width) / videoAspect;
+                    y0 = (static_cast<float>(g_winState->height) - vh) * 0.5f;
+                }
+                float nx = (static_cast<float>(mx) - x0) / vw;
+                float ny = (static_cast<float>(my) - y0) / vh;
+                if (nx < 0.0f) nx = 0.0f; if (nx > 1.0f) nx = 1.0f;
+                if (ny < 0.0f) ny = 0.0f; if (ny > 1.0f) ny = 1.0f;
+                protocol::InputEventPayload ev{};
+                ev.eventType = protocol::INPUT_MOUSE_MOVE;
+                ev.x = static_cast<int16_t>(nx * 32767.0f);
+                ev.y = static_cast<int16_t>(ny * 32767.0f);
+                sendInputEvent(ev);
+            }
+            return 0;
+        }
         case WM_MOUSEWHEEL: {
             protocol::InputEventPayload ev{};
             ev.eventType = protocol::INPUT_MOUSE_WHEEL;

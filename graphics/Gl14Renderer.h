@@ -102,20 +102,36 @@ public:
         glMatrixMode(GL_MODELVIEW);
         glLoadIdentity();
 
-        glClearColor(0.04f, 0.07f, 0.12f, 1.0f);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
 
         float uMax = static_cast<float>(width) / static_cast<float>(texW_);
         float vMax = static_cast<float>(height) / static_cast<float>(texH_);
 
+        // Aspect-ratio preserving fit with centered black bars (letterbox/pillarbox)
+        float videoAspect = (height > 0) ? (static_cast<float>(width) / static_cast<float>(height)) : 1.0f;
+        float viewAspect = (viewH > 0) ? (static_cast<float>(viewW) / static_cast<float>(viewH)) : videoAspect;
+        float x0 = 0.0f, y0 = 0.0f, x1 = 1.0f, y1 = 1.0f;
+        if (viewAspect > videoAspect) {
+            // Pillarbox (bars on left/right)
+            float normW = videoAspect / viewAspect;
+            x0 = (1.0f - normW) * 0.5f;
+            x1 = x0 + normW;
+        } else if (viewAspect < videoAspect) {
+            // Letterbox (bars on top/bottom)
+            float normH = viewAspect / videoAspect;
+            y0 = (1.0f - normH) * 0.5f;
+            y1 = y0 + normH;
+        }
+
         glEnable(GL_TEXTURE_2D);
         glBindTexture(GL_TEXTURE_2D, texId_);
         glColor3f(1.0f, 1.0f, 1.0f);
         glBegin(GL_QUADS);
-            glTexCoord2f(0.0f, 0.0f); glVertex2f(0.0f, 0.0f);
-            glTexCoord2f(uMax, 0.0f); glVertex2f(1.0f, 0.0f);
-            glTexCoord2f(uMax, vMax); glVertex2f(1.0f, 1.0f);
-            glTexCoord2f(0.0f, vMax); glVertex2f(0.0f, 1.0f);
+            glTexCoord2f(0.0f, 0.0f); glVertex2f(x0, y0);
+            glTexCoord2f(uMax, 0.0f); glVertex2f(x1, y0);
+            glTexCoord2f(uMax, vMax); glVertex2f(x1, y1);
+            glTexCoord2f(0.0f, vMax); glVertex2f(x0, y1);
         glEnd();
 
         if (showOverlay) {

@@ -56,7 +56,7 @@ static bool captureScreenGdi(std::vector<uint8_t>& rgb, uint16_t targetW, uint16
     HBITMAP hBmp = CreateCompatibleBitmap(hScreen, targetW, targetH);
     HGDIOBJ oldObj = SelectObject(hMem, hBmp);
 
-    SetStretchBltMode(hMem, HALFTONE);
+    SetStretchBltMode(hMem, COLORONCOLOR);
     StretchBlt(hMem, 0, 0, targetW, targetH, hScreen, 0, 0, screenW, screenH, SRCCOPY);
 
     BITMAPINFO bmi{};
@@ -102,8 +102,8 @@ static void injectInputWindows(const protocol::InputEventPayload& ev, input::Inp
             break;
         case protocol::INPUT_MOUSE_MOVE:
             inp.type = INPUT_MOUSE;
-            inp.mi.dx = ev.x;
-            inp.mi.dy = ev.y;
+            inp.mi.dx = static_cast<LONG>(ev.x) * 2;
+            inp.mi.dy = static_cast<LONG>(ev.y) * 2;
             inp.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
             SendInput(1, &inp, sizeof(INPUT));
             break;
