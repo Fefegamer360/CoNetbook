@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <cstdio>
 #include "../shared/Timing.h"
 
 #ifdef _WIN32
@@ -59,7 +60,12 @@ public:
         if (ext && std::string(ext).find("GL_ARB_texture_non_power_of_two") != std::string::npos) {
             caps_.supportsNpot = true;
         }
-        caps_.openGl14OrBetter = (caps_.version >= "1.4");
+        int glMajor = 0, glMinor = 0;
+        if (std::sscanf(caps_.version.c_str(), "%d.%d", &glMajor, &glMinor) == 2) {
+            caps_.openGl14OrBetter = (glMajor > 1) || (glMajor == 1 && glMinor >= 4);
+        } else {
+            caps_.openGl14OrBetter = false;
+        }
 
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_LIGHTING);
