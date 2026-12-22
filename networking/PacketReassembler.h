@@ -64,6 +64,11 @@ public:
             chunkReceived_.assign(expectedChunks_, 0);
         } else if (hdr.frameId < currentFrameId_) {
             return false; // stale chunk
+        } else if (hdr.chunkCount != expectedChunks_ || hdr.width != width_ ||
+                   hdr.height != height_ || hdr.codecId != codecId_ ||
+                   (hdr.isKeyframe != 0) != isKeyframe_ ||
+                   hdr.totalFrameBytes != totalBytes_) {
+            return false; // inconsistent metadata: never mix chunks from different frames
         }
 
         if (hdr.chunkIndex >= chunkReceived_.size()) return false;
