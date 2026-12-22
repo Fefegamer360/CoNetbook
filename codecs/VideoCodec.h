@@ -168,37 +168,60 @@ public:
 
     bool decode(const uint8_t* data, size_t len, bool isKeyframe,
                 uint16_t width, uint16_t height, std::vector<uint8_t>& rgb24Out) override {
-        size_t numPixels = static_cast<size_t>(width) * height;
-        size_t totalBytes = numPixels * 3;
-        if (rgb24Out.size() != totalBytes) {
-            rgb24Out.resize(totalBytes, 0);
-            if (!isKeyframe && !hasFrame_) return false;
+        const size_t numPixels = static_cast<size_t>(width) * height;
+        const size_t totalBytes = numPixels * 3;
+        if (!data || width == 0 || height == 0 || len == 0 || numPixels > (SIZE_MAX / 3)) {
+            hasFrame_ = false;
+            return false;
+        }
+
+        if (isKeyframe) {
+            // A keyframe must describe every pixel; it may never contain delta skips.
+            rgb24Out.assign(totalBytes, 0);
+        } else if (!hasFrame_ || rgb24Out.size() != totalBytes) {
+            hasFrame_ = false;
+            return false;
         }
 
         size_t pos = 0;
         size_t px = 0;
-        while (pos < len && px < numPixels) {
-            uint8_t tag = data[pos++];
-            size_t count = static_cast<size_t>(tag & 0x7F) + 1;
+        while (pos < len) {
+            const uint8_t tag = data[pos++];
+            const size_t count = static_cast<size_t>(tag & 0x7F) + 1;
+            if (count > numPixels - px) {
+                hasFrame_ = false;
+                return false;
+            }
+
             if ((tag & 0x80) == 0) {
-                // Skip unchanged pixels
+                if (isKeyframe) {
+                    hasFrame_ = false;
+                    return false;
+                }
                 px += count;
             } else {
-                if (pos + 3 > len) return false;
-                uint8_t r = data[pos++];
-                uint8_t g = data[pos++];
-                uint8_t b = data[pos++];
-                size_t endPx = (px + count <= numPixels) ? (px + count) : numPixels;
-                for (; px < endPx; ++px) {
-                    size_t off = px * 3;
+                if (pos + 3 > len) {
+                    hasFrame_ = false;
+                    return false;
+                }
+                const uint8_t r = data[pos++];
+                const uint8_t g = data[pos++];
+                const uint8_t b = data[pos++];
+                for (size_t end = px + count; px < end; ++px) {
+                    const size_t off = px * 3;
                     rgb24Out[off] = r;
                     rgb24Out[off + 1] = g;
                     rgb24Out[off + 2] = b;
                 }
             }
         }
+
+        if (px != numPixels) {
+            hasFrame_ = false;
+            return false;
+        }
         hasFrame_ = true;
-        return (px == numPixels);
+        return true;
     }
 
 private:
