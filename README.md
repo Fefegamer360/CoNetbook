@@ -7,10 +7,10 @@ Low-latency game streaming for legacy netbooks — targeting the Exomate X355 (I
 Run the matching `CoNetbookLauncher-x64.exe` or `CoNetbookLauncher-x86.exe` from the same folder as the Host or Client executable. The launcher provides:
 - Host / Client mode selection.
 - Host IP, pairing PIN and UDP port.
-- Client renderer selection: **OpenGL 1.4** or **Software GDI**.
+- Client renderer selection: **OpenGL 1.4**, **DirectX 9 (fixed-function)**, or **Software GDI**.
 - Performance overlay toggle.
 
-**Renderer availability:** DirectX is intentionally not listed because this repository does not yet contain a DirectX renderer. The selector exposes only implemented backends. OpenGL uses the existing fixed-function OpenGL 1.4 renderer; Software GDI is a compatibility fallback and may be slower on the Atom N455.
+**Renderer details:** OpenGL uses the fixed-function OpenGL 1.4 backend; DirectX uses Direct3D 9 fixed-function rendering; Software GDI is a compatibility fallback and may be slower on the Atom N455. Direct3D 9 is included as an optional Windows backend and should be tested on the target Intel GMA 3150 driver before choosing it as the default.
 
 ## Beta downloads
 
