@@ -9,6 +9,7 @@
 #include "../codecs/AudioCodec.h"
 #include "../codecs/VideoCodec.h"
 #include "../graphics/Gl14Renderer.h"
+#include "../graphics/Dx9Renderer.h"
 #include "../input/InputTracker.h"
 #include "../networking/PacketReassembler.h"
 #include "../networking/UdpSocket.h"
@@ -229,6 +230,7 @@ int main(int argc, char** argv) {
         else if (arg == "--max-frames" && i + 1 < argc) maxFrames = static_cast<uint32_t>(std::atoi(argv[++i]));
     }
     const bool useGdi = (rendererMode == "gdi" || rendererMode == "software");
+    const bool useDx9 = (rendererMode == "dx9" || rendererMode == "directx");
 
 #ifdef _WIN32
     timeBeginPeriod(1);
@@ -258,7 +260,7 @@ int main(int argc, char** argv) {
 
     HWND hwnd = CreateWindowA(
         "CoNetbookClientWnd",
-        useGdi ? "CoNetbook Client (Software GDI)" : "CoNetbook Client (OpenGL 1.4)",
+        useGdi ? "CoNetbook Client (Software GDI)" : (useDx9 ? "CoNetbook Client (DirectX 9)" : "CoNetbook Client (OpenGL 1.4)"),
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, cfg.width, cfg.height,
         nullptr, nullptr, wc.hInstance, nullptr);
