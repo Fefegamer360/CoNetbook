@@ -25,27 +25,26 @@ jobs:
         run: |
           cmake -S . -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++
           cmake --build build-host --target CoNetbookHost CoNetbookLauncher
-          mkdir -p release/host
-          cp build-host/CoNetbookHost.exe build-host/CoNetbookLauncher.exe release/host/
+          mkdir -p release
+          cp build-host/CoNetbookHost.exe release/
+          cp build-host/CoNetbookLauncher.exe release/CoNetbookLauncher-x64.exe
       - name: Build Windows x86 Client and Launcher
         shell: msys2 {0}
         run: |
           cmake -S . -B build-client -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=i686-w64-mingw32-g++
           cmake --build build-client --target CoNetbookClient CoNetbookLauncher
-          mkdir -p release/client
-          cp build-client/CoNetbookClient.exe build-client/CoNetbookLauncher.exe release/client/
-      - name: Package
-        shell: pwsh
-        run: |
-          Compress-Archive -Path release/host/* -DestinationPath CoNetbook-Host-Windows-x64.zip
-          Compress-Archive -Path release/client/* -DestinationPath CoNetbook-Client-Windows-x86.zip
-      - name: Upload build artifacts
+          cp build-client/CoNetbookClient.exe release/
+          cp build-client/CoNetbookLauncher.exe release/CoNetbookLauncher-x86.exe
+      - name: Upload executable artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CoNetbook-Windows-Beta-Packages
+          name: CoNetbook-Windows-Beta-EXE
           path: |
-            CoNetbook-Host-Windows-x64.zip
-            CoNetbook-Client-Windows-x86.zip
+            release/CoNetbookHost.exe
+            release/CoNetbookClient.exe
+            release/CoNetbookLauncher-x64.exe
+            release/CoNetbookLauncher-x86.exe
+          if-no-files-found: error
       - name: Publish beta release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
@@ -54,5 +53,7 @@ jobs:
           prerelease: true
           generate_release_notes: true
           files: |
-            CoNetbook-Host-Windows-x64.zip
-            CoNetbook-Client-Windows-x86.zip
+            release/CoNetbookHost.exe
+            release/CoNetbookClient.exe
+            release/CoNetbookLauncher-x64.exe
+            release/CoNetbookLauncher-x86.exe
