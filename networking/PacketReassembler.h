@@ -32,7 +32,16 @@ public:
                    size_t chunkLen,
                    CompletedFrame& out,
                    uint32_t& droppedFramesOut) {
-        if (hdr.chunkCount == 0 || hdr.chunkIndex >= hdr.chunkCount) return false;
+        const size_t maxChunkPayload = protocol::MAX_PAYLOAD_SIZE - sizeof(protocol::VideoChunkHeader);
+        if (hdr.chunkCount == 0 || hdr.chunkIndex >= hdr.chunkCount ||
+            hdr.width == 0 || hdr.height == 0 || hdr.totalFrameBytes == 0 ||
+            hdr.totalFrameBytes > static_cast<uint64_t>(hdr.width) * hdr.height * 4u + 64u) return false;
+        const size_t requiredChunks = (static_cast<size_t>(hdr.totalFrameBytes) + maxChunkPayload - 1) / maxChunkPayload;
+        if (requiredChunks != hdr.chunkCount) return false;
+        const size_t expectedChunkLen = (hdr.chunkIndex + 1u < hdr.chunkCount)
+            ? maxChunkPayload
+            : static_cast<size_t>(hdr.totalFrameBytes) - static_cast<size_t>(hdr.chunkIndex) * maxChunkPayload;
+        if (chunkLen != expectedChunkLen) return false;
 
         if (!active_ || hdr.frameId > currentFrameId_) {
             if (active_ && receivedCount_ < expectedChunks_) {
