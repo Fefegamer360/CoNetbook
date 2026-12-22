@@ -31,7 +31,7 @@ jobs:
       - name: Build Windows x86 Client and Launcher
         shell: msys2 {0}
         run: |
-          cmake -S . -B build-client -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=i686-w64-mingw32-g++
+          cmake -S . -B build-client -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=/mingw32/bin/i686-w64-mingw32-g++
           cmake --build build-client --target CoNetbookClient CoNetbookLauncher
           cp build-client/CoNetbookClient.exe release/
           cp build-client/CoNetbookLauncher.exe release/CoNetbookLauncher-x86.exe
