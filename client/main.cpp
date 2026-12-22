@@ -208,7 +208,7 @@ static void printUsage() {
               << "  --host <ip>          Host IP address (default 127.0.0.1)\n"
               << "  --port <num>         Host UDP port (default 47800)\n"
               << "  --pin <str>          Pairing PIN (default 123456)\n"
-              << "  --renderer <mode>    opengl (default) or gdi (software fallback)\n"
+              << "  --renderer <mode>    opengl (default), dx9 (Direct3D 9), or gdi (software fallback)\n"
               << "  --no-overlay         Hide performance overlay\n"
               << "  --max-frames <n>     Exit after receiving N frames (0=unlimited)\n";
 }
@@ -267,7 +267,7 @@ int main(int argc, char** argv) {
 
     HDC hdc = GetDC(hwnd);
     HGLRC hglrc = nullptr;
-    if (!useGdi) {
+    if (!useGdi && !useDx9) {
         PIXELFORMATDESCRIPTOR pfd{};
         pfd.nSize = sizeof(pfd);
         pfd.nVersion = 1;
@@ -283,7 +283,21 @@ int main(int argc, char** argv) {
 #endif
 
     graphics::Gl14Renderer renderer;
-    if (!useGdi) {
+    graphics::Dx9Renderer dx9Renderer;
+    if (useDx9) {
+#ifdef _WIN32
+        if (!dx9Renderer.init(hwnd, cfg.width, cfg.height)) {
+            std::cerr << "[Client] Failed to initialize Direct3D 9 renderer\n";
+            ReleaseDC(hwnd, hdc); DestroyWindow(hwnd);
+            net::UdpSocket::shutdownNetwork();
+            return 1;
+        }
+        std::cout << "[Client] Renderer: Direct3D 9 (fixed-function)\n";
+#else
+        std::cerr << "[Client] Direct3D 9 is available only on Windows\n";
+        return 1;
+#endif
+    } else if (!useGdi) {
         renderer.init(cfg.width, cfg.height);
         std::cout << "[Client] OpenGL Renderer: " << renderer.capabilities().renderer
                   << " | Version: " << renderer.capabilities().version
@@ -433,6 +447,9 @@ int main(int argc, char** argv) {
             if (useGdi) {
                 renderSoftwareGdi(hdc, rgbFrame.data(), cfg.width, cfg.height,
                                   winState.width, winState.height, bgrScratch);
+            } else if (useDx9) {
+                dx9Renderer.renderFrame(rgbFrame.data(), cfg.width, cfg.height,
+                                        winState.width, winState.height, stats, cfg.showOverlay);
             } else {
                 renderer.renderFrame(rgbFrame.data(), cfg.width, cfg.height,
                                      winState.width, winState.height, stats, cfg.showOverlay);
@@ -468,6 +485,7 @@ int main(int argc, char** argv) {
     sock.sendTo(pktBuf.data(), pktBuf.size(), hostEp);
     audioOut.close();
     renderer.shutdown();
+    dx9Renderer.shutdown();
 #ifdef _WIN32
     if (winState.kbHook) {
         UnhookWindowsHookEx(winState.kbHook);
