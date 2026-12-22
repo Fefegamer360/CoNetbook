@@ -343,6 +343,7 @@ int main(int argc, char** argv) {
 
     bool paired = false;
     bool streaming = false;
+    bool keyframeRequestPending = false;
     uint32_t sessionToken = 0;
     PerformanceStats stats;
     uint64_t lastPingMs = 0;
@@ -423,14 +424,30 @@ int main(int argc, char** argv) {
                 std::memcpy(&ch, payload, sizeof(ch));
                 net::VideoFrameReassembler::CompletedFrame cf;
                 uint32_t dropped = 0;
-                if (reassembler.pushChunk(ch, payload + sizeof(ch), hdr.payloadSize - sizeof(ch), cf, dropped)) {
-                    uint64_t t0 = nowUs();
-                    if (decoder && decoder->decode(cf.data, cf.size, cf.isKeyframe, cf.width, cf.height, rgbFrame)) {
-                        stats.decodeTimeMs = static_cast<float>(nowUs() - t0) / 1000.0f;
+                const bool frameComplete = reassembler.pushChunk(
+                    ch, payload + sizeof(ch), hdr.payloadSize - sizeof(ch), cf, dropped);
+                bool requestKeyframe = (dropped > 0);
+
+                if (frameComplete) {
+                    const uint64_t t0 = nowUs();
+                    const bool decoded = decoder &&
+                        decoder->decode(cf.data, cf.size, cf.isKeyframe, cf.width, cf.height, rgbFrame);
+                    stats.decodeTimeMs = static_cast<float>(nowUs() - t0) / 1000.0f;
+                    if (decoded) {
                         stats.framesReceived++;
                         fpsFrames++;
                         gotNewFrame = true;
+                        if (cf.isKeyframe) keyframeRequestPending = false;
+                    } else {
+                        requestKeyframe = true;
                     }
+                }
+
+                if (requestKeyframe && !keyframeRequestPending) {
+                    protocol::encodePacket(pktBuf, protocol::PKT_VIDEO_KEYFRAME_REQ, seq++,
+                                           static_cast<uint32_t>(nowMs()), protocol::FLAG_NONE, nullptr, 0);
+                    sock.sendTo(pktBuf.data(), pktBuf.size(), hostEp);
+                    keyframeRequestPending = true;
                 }
                 stats.framesDropped += dropped;
             } else if (hdr.type == protocol::PKT_AUDIO_FRAME && streaming && hdr.payloadSize >= sizeof(protocol::AudioFrameHeader)) {
